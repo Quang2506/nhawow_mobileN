@@ -29,7 +29,24 @@ class FavoritesPage extends StatelessWidget {
                     child: Text(context.tr('Đăng nhập')),
                   ),
                 )
-              : items.isEmpty
+              : store.isLoadingFavorites && items.isEmpty
+                  ? const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(36),
+                        child: CircularProgressIndicator(),
+                      ),
+                    )
+                  : store.favoriteError != null && items.isEmpty
+                  ? EmptyState(
+                      icon: Icons.wifi_off_outlined,
+                      title: context.tr('Không thể tải tin yêu thích'),
+                      message: store.favoriteError!,
+                      action: FilledButton(
+                        onPressed: () => store.refreshFavorites(force: true),
+                        child: Text(context.tr('Thử lại')),
+                      ),
+                    )
+                  : items.isEmpty
                   ? EmptyState(
                       icon: Icons.favorite_border,
                       title: context.tr('Chưa có tin yêu thích'),

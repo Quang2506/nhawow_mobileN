@@ -185,6 +185,7 @@ class PropertyModel {
     this.viewCount = 0,
     this.status = PropertyStatus.published,
     this.sortPriority = 0,
+    this.homeFeaturedPosition,
     this.membershipPlanCodeAtPost = '',
     this.hasUrgentReview = false,
     this.selectedPaidFeatureCode = '',
@@ -254,6 +255,8 @@ class PropertyModel {
   final int viewCount;
   final PropertyStatus status;
   final int sortPriority;
+  /// Vị trí cố định 1-4 trong nhóm tin trên trang chủ (do Web Admin chọn).
+  final int? homeFeaturedPosition;
   final String membershipPlanCodeAtPost;
   final bool hasUrgentReview;
   final String selectedPaidFeatureCode;
@@ -500,6 +503,10 @@ class PropertyModel {
       viewCount: toInt(json['viewCount'] ?? json['view_count'] ?? json['views']),
       status: propertyStatusFromCode(json['status']?.toString()),
       sortPriority: toInt(json['sortPriority']),
+      homeFeaturedPosition: (() {
+        final value = toInt(json['homeFeaturedPosition']);
+        return value >= 1 && value <= 4 ? value : null;
+      })(),
       membershipPlanCodeAtPost:
           (json['membershipPlanCodeAtPost'] ?? '').toString(),
       hasUrgentReview: toBool(json['hasUrgentReview']),
@@ -577,6 +584,7 @@ class PropertyModel {
       viewCount: viewCount,
       status: status ?? this.status,
       sortPriority: sortPriority,
+      homeFeaturedPosition: homeFeaturedPosition,
       membershipPlanCodeAtPost: membershipPlanCodeAtPost,
       hasUrgentReview: hasUrgentReview,
       selectedPaidFeatureCode: selectedPaidFeatureCode,

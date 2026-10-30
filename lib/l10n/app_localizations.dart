@@ -343,6 +343,7 @@ class AppLocalizations {
       'Đã hủy yêu cầu xóa tài khoản.': 'The account deletion request has been cancelled.',
       'Tin yêu thích': 'Favorite listings',
       'Chưa có tin yêu thích': 'No favorite listings yet',
+      'Không thể tải tin yêu thích': 'Could not load saved properties',
       'Nhấn biểu tượng trái tim để lưu bất động sản bạn quan tâm.':
           'Tap the heart icon to save properties you like.',
       '{count} tin đã lưu': '{count} saved listings',
@@ -1458,6 +1459,7 @@ class AppLocalizations {
       'Đã hủy yêu cầu xóa tài khoản.': '已取消账号删除请求。',
       'Tin yêu thích': '收藏房源',
       'Chưa có tin yêu thích': '暂无收藏房源',
+      'Không thể tải tin yêu thích': '无法加载收藏房源',
       'Nhấn biểu tượng trái tim để lưu bất động sản bạn quan tâm.':
           '点击爱心图标收藏您感兴趣的房源。',
       '{count} tin đã lưu': '已收藏 {count} 条',

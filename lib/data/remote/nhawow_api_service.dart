@@ -687,6 +687,7 @@ class NhaWowApiService {
     String propertyType = '',
     String priceRange = '',
     String sortBy = 'newest',
+    bool favoritesOnly = false,
     int page = 1,
     int pageSize = 50,
   }) async {
@@ -699,6 +700,7 @@ class NhaWowApiService {
       'propertyType': propertyType,
       'priceRange': priceRange,
       'sortBy': sortBy,
+      if (favoritesOnly) 'favoritesOnly': 'true',
       'page': page.toString(),
       'pageSize': pageSize.toString(),
       'lang': language,

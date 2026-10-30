@@ -21,6 +21,9 @@ class AppStore extends ChangeNotifier {
         _transactions = <WalletTransactionModel>[];
 
   final List<PropertyModel> _properties;
+  // Saved listings have their own server-backed collection. Home pagination
+  // must never determine which favorites exist in the user's account.
+  final List<PropertyModel> _favoriteProperties = <PropertyModel>[];
   final List<PropertyModel> _partnerProperties = <PropertyModel>[];
   final List<ConversationModel> _conversations;
   final List<NotificationModel> _notifications;
@@ -66,6 +69,9 @@ class AppStore extends ChangeNotifier {
   String? _walletError;
   int _unreadNotificationCount = 0;
   bool _isLoadingProperties = false;
+  bool _isLoadingFavorites = false;
+  String? _favoriteError;
+  int _favoritesGeneration = 0;
   bool _isInitialized = false;
   bool _usingMockData = false;
   String? _propertyError;
@@ -102,6 +108,8 @@ class AppStore extends ChangeNotifier {
   String? get membershipError => _membershipError;
   String? get walletError => _walletError;
   bool get isLoadingProperties => _isLoadingProperties;
+  bool get isLoadingFavorites => _isLoadingFavorites;
+  String? get favoriteError => _favoriteError;
   bool get isInitialized => _isInitialized;
   bool get usingMockData => _usingMockData;
   String? get propertyError => _propertyError;
@@ -130,7 +138,7 @@ class AppStore extends ChangeNotifier {
 
   List<PropertyModel> get properties => List.unmodifiable(_properties);
   List<PropertyModel> get favoriteProperties =>
-      _properties.where((item) => item.isFavorite).toList(growable: false);
+      List<PropertyModel>.unmodifiable(_favoriteProperties);
   List<PropertyModel> get partnerProperties =>
       List<PropertyModel>.unmodifiable(_partnerProperties);
   List<ConversationModel> get conversations => List.unmodifiable(_conversations);
@@ -180,8 +188,13 @@ class AppStore extends ChangeNotifier {
           _authUser = await _api.fetchCurrentUser(language: apiLanguageCode);
           _membershipCode = _authUser?.membershipCode ?? 'FREE';
           _scheduleAccountDeletionTimer();
+        } on ApiTransportException catch (error) {
+          // Network/5xx errors must NOT silently sign the user out.
+          if (error.needLogin || error.statusCode == 401) {
+            await _clearAuthState(preferences: preferences, notify: false);
+          }
         } catch (_) {
-          await _clearAuthState(preferences: preferences, notify: false);
+          // Transient failures retain the token for the next launch/retry.
         }
       }
     } catch (_) {
@@ -199,6 +212,7 @@ class AppStore extends ChangeNotifier {
       await PushNotificationService.instance.requestNotificationPermission();
       await refreshProperties();
       if (isLoggedIn) {
+        await refreshFavorites(force: true);
         await _activatePushNotifications();
         await refreshConversations();
         await refreshCommerceData();
@@ -239,6 +253,7 @@ class AppStore extends ChangeNotifier {
       }
       await refreshProperties(force: true);
       if (isLoggedIn) {
+        await refreshFavorites(force: true);
         await refreshConversations();
         await refreshCommerceData(force: true);
       }
@@ -263,6 +278,7 @@ class AppStore extends ChangeNotifier {
             kind: kind,
             page: 1,
             pageSize: _homePageSize,
+            sortBy: 'home',
           ),
         ),
       );
@@ -282,7 +298,8 @@ class AppStore extends ChangeNotifier {
 
         for (final item in pageItems) {
           byId[item.id] = isLoggedIn
-              ? item
+              ? item.copyWith(isFavorite: item.isFavorite ||
+                    _favoriteProperties.any((saved) => saved.id == item.id))
               : item.copyWith(isFavorite: false);
         }
       }
@@ -342,6 +359,7 @@ class AppStore extends ChangeNotifier {
         kind: kind,
         page: nextPage,
         pageSize: _homePageSize,
+        sortBy: 'home',
       );
 
       if (generation != _refreshGeneration ||
@@ -352,7 +370,10 @@ class AppStore extends ChangeNotifier {
       final existingIds = _properties.map((item) => item.id).toSet();
       for (final item in pageItems) {
         if (!existingIds.add(item.id)) continue;
-        _properties.add(item);
+        _properties.add(isLoggedIn
+            ? item.copyWith(isFavorite: item.isFavorite ||
+                _favoriteProperties.any((saved) => saved.id == item.id))
+            : item.copyWith(isFavorite: false));
       }
 
       _loadedPages[kind] = nextPage;
@@ -466,6 +487,81 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Fetch the FULL saved-list from authenticated PostgreSQL-backed API,
+  /// independently of the 8 cards loaded per Home category.
+  Future<void> refreshFavorites({bool force = false}) async {
+    if (!isLoggedIn) {
+      _favoritesGeneration++;
+      _favoriteProperties.clear();
+      _isLoadingFavorites = false;
+      _favoriteError = null;
+      notifyListeners();
+      return;
+    }
+    if (_isLoadingFavorites && !force) return;
+    final requestGeneration = ++_favoritesGeneration;
+    final requestUserId = _authUser!.id;
+    final requestedLanguage = apiLanguageCode;
+    _isLoadingFavorites = true;
+    _favoriteError = null;
+    notifyListeners();
+
+    try {
+      const pageSize = 50;
+      final result = <PropertyModel>[];
+      final seenIds = <int>{};
+      var page = 1;
+      while (true) {
+        final batch = await _api.fetchProperties(
+          language: requestedLanguage,
+          favoritesOnly: true,
+          page: page,
+          pageSize: pageSize,
+        );
+        if (requestGeneration != _favoritesGeneration ||
+            _authUser?.id != requestUserId ||
+            requestedLanguage != apiLanguageCode) return;
+
+        for (final item in batch) {
+          if (seenIds.add(item.id)) {
+            result.add(item.copyWith(isFavorite: true));
+          }
+        }
+        if (batch.length < pageSize || page >= 100) break;
+        page++;
+      }
+      if (requestGeneration != _favoritesGeneration ||
+          _authUser?.id != requestUserId) return;
+
+      _favoriteProperties
+        ..clear()
+        ..addAll(result);
+      final favoriteIds = seenIds;
+      for (var i = 0; i < _properties.length; i++) {
+        _properties[i] = _properties[i].copyWith(
+          isFavorite: favoriteIds.contains(_properties[i].id),
+        );
+      }
+      _favoriteError = null;
+    } on ApiTransportException catch (error) {
+      if (requestGeneration == _favoritesGeneration) {
+        _favoriteError = error.message;
+        if (error.needLogin || error.statusCode == 401) {
+          await _clearAuthState();
+        }
+      }
+    } catch (error) {
+      if (requestGeneration == _favoritesGeneration) {
+        _favoriteError = error.toString();
+      }
+    } finally {
+      if (requestGeneration == _favoritesGeneration) {
+        _isLoadingFavorites = false;
+        notifyListeners();
+      }
+    }
+  }
+
   Future<bool> toggleFavorite(int propertyId) async {
     if (!isLoggedIn || propertyId <= 0) return false;
     try {
@@ -473,13 +569,26 @@ class AppStore extends ChangeNotifier {
         propertyId: propertyId,
         language: apiLanguageCode,
       );
+      // Invalidate older downloads to avoid overwriting a recent heart tap.
+      _favoritesGeneration++;
+      _isLoadingFavorites = false;
       final favoriteIds = result.favoriteIds.toSet();
+      _favoriteProperties.removeWhere((item) => !favoriteIds.contains(item.id));
+      if (result.isFavorite &&
+          !_favoriteProperties.any((item) => item.id == propertyId)) {
+        final item = propertyById(propertyId);
+        if (item != null) {
+          _favoriteProperties.insert(0, item.copyWith(isFavorite: true));
+        }
+      }
       for (var i = 0; i < _properties.length; i++) {
         _properties[i] = _properties[i].copyWith(
           isFavorite: favoriteIds.contains(_properties[i].id),
         );
       }
       notifyListeners();
+      // Re-sync all saved cards (including favorites not loaded on Home).
+      await refreshFavorites(force: true);
       return result.isFavorite;
     } on ApiTransportException catch (error) {
       if (error.needLogin) await _clearAuthState();
@@ -1687,6 +1796,7 @@ class AppStore extends ChangeNotifier {
       // Phiên vẫn hoạt động trong RAM khi thiết bị tạm thời không ghi được bộ nhớ.
     }
     notifyListeners();
+    await refreshFavorites(force: true);
     await _activatePushNotifications();
   }
 
@@ -1699,6 +1809,15 @@ class AppStore extends ChangeNotifier {
     PushNotificationService.instance.suspendSessionCallbacks();
     _authToken = '';
     _authUser = null;
+    _favoritesGeneration++;
+    _favoriteProperties.clear();
+    _isLoadingFavorites = false;
+    _favoriteError = null;
+    for (var i = 0; i < _properties.length; i++) {
+      if (_properties[i].isFavorite) {
+        _properties[i] = _properties[i].copyWith(isFavorite: false);
+      }
+    }
     _authError = null;
     _membershipCode = 'FREE';
     _walletBalance = 0;

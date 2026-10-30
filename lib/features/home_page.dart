@@ -465,6 +465,22 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _sortHomeItems(List<PropertyModel> items, String sortBy) {
+    // Fixed slots belong to Home only. Fill unassigned slots with regular
+    // listings so Admin position 3 really means the THIRD card, not first.
+    final fixed = <int, PropertyModel>{};
+    final normal = <PropertyModel>[];
+    for (final item in items) {
+      final slot = item.homeFeaturedPosition;
+      if (slot != null && slot >= 1 && slot <= 4 && !fixed.containsKey(slot)) {
+        fixed[slot] = item;
+      } else {
+        normal.add(item);
+      }
+    }
+    items
+      ..clear()
+      ..addAll(normal);
+
     int compareRelevant(PropertyModel a, PropertyModel b) {
       if (a.isFeatured != b.isFeatured) return a.isFeatured ? -1 : 1;
       final priority = b.sortPriority.compareTo(a.sortPriority);
@@ -496,8 +512,30 @@ class _HomePageState extends State<HomePage> {
         break;
       case 'relevant':
       default:
-        // Giữ nguyên thứ tự API: Ghim Top / nổi bật -> hạng hội viên -> thời gian.
+        // API has already sorted the non-pinned listings by promotion priority.
         break;
+    }
+
+    if (fixed.isEmpty) return;
+    final orderedRegular = List<PropertyModel>.from(items);
+    items.clear();
+    var nextRegular = 0;
+    final total = orderedRegular.length + fixed.length;
+    for (var position = 1; position <= total; position++) {
+      final pinned = fixed[position];
+      if (pinned != null) {
+        items.add(pinned);
+      } else if (nextRegular < orderedRegular.length) {
+        items.add(orderedRegular[nextRegular++]);
+      } else {
+        // A slot beyond the available cards cannot be blank. Keep that
+        // property visible at the end instead of dropping it.
+        final remainingSlots = fixed.keys.where((slot) => slot > position).toList()..sort();
+        for (final slot in remainingSlots) {
+          items.add(fixed[slot]!);
+        }
+        break;
+      }
     }
   }
 

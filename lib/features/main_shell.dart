@@ -89,6 +89,7 @@ class _MainShellState extends State<MainShell> {
     final allowed = await AuthGate.ensureLoggedIn(context);
     if (!mounted || !allowed) return;
     store.setSelectedTab(1);
+    await store.refreshFavorites(force: true);
   }
 
   void _openPosting(AppStore store) {
