@@ -400,11 +400,13 @@ class AppStore extends ChangeNotifier {
     if (propertyId <= 0) return propertyById(propertyId);
 
     final requestedLanguage = apiLanguageCode;
-    if (_loadingDetailLanguages[propertyId] == requestedLanguage) {
+    final requestedToken = _authToken;
+    final requestKey = '$requestedLanguage|$requestedToken';
+    if (_loadingDetailLanguages[propertyId] == requestKey) {
       return propertyById(propertyId);
     }
 
-    _loadingDetailLanguages[propertyId] = requestedLanguage;
+    _loadingDetailLanguages[propertyId] = requestKey;
     notifyListeners();
     try {
       final detail = await _api.fetchPropertyDetail(
@@ -412,8 +414,8 @@ class AppStore extends ChangeNotifier {
         language: requestedLanguage,
       );
 
-      if (_loadingDetailLanguages[propertyId] != requestedLanguage ||
-          requestedLanguage != apiLanguageCode) {
+      if (_loadingDetailLanguages[propertyId] != requestKey ||
+          requestedLanguage != apiLanguageCode || requestedToken != _authToken) {
         return propertyById(propertyId);
       }
 
@@ -429,17 +431,38 @@ class AppStore extends ChangeNotifier {
       _propertyError = null;
       return merged;
     } catch (error) {
-      if (_loadingDetailLanguages[propertyId] == requestedLanguage &&
-          requestedLanguage == apiLanguageCode) {
+      if (_loadingDetailLanguages[propertyId] == requestKey &&
+          requestedLanguage == apiLanguageCode && requestedToken == _authToken) {
         _propertyError = error.toString();
       }
       return propertyById(propertyId);
     } finally {
-      if (_loadingDetailLanguages[propertyId] == requestedLanguage) {
+      if (_loadingDetailLanguages[propertyId] == requestKey) {
         _loadingDetailLanguages.remove(propertyId);
         notifyListeners();
       }
     }
+  }
+
+  // Gọi điện phải lấy chi tiết mới bằng token hiện tại, không dùng bản
+  // Home/cache hoặc kết quả tải detail trước khi người dùng đăng nhập.
+  // Không ghi vào _properties: luồng tải giao diện vẫn hoạt động như cũ.
+  Future<PropertyModel?> fetchPropertyDetailForContact(
+    int propertyId, {
+    String? language,
+  }) async {
+    if (!isLoggedIn || propertyId <= 0) return null;
+    final token = _authToken;
+    final currentLanguage = apiLanguageCode;
+    final detail = await _api.fetchPropertyDetail(
+      propertyId,
+      language: language ?? currentLanguage,
+    );
+    if (!isLoggedIn || token != _authToken ||
+        currentLanguage != apiLanguageCode || detail.id != propertyId) {
+      return null;
+    }
+    return detail;
   }
 
   Future<AgentProfileModel> loadAgentProfile(

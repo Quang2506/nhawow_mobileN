@@ -34,6 +34,7 @@ class _PropertyDetailPageState extends State<PropertyDetailPage> {
   final ScrollController _scrollController = ScrollController();
 
   String? _requestedLanguage;
+  bool? _requestedLoggedIn;
   bool _showHeaderBackground = false;
 
   @override
@@ -62,12 +63,21 @@ class _PropertyDetailPageState extends State<PropertyDetailPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final language = AppScope.of(context).apiLanguageCode;
-    if (_requestedLanguage == language) return;
+    final store = AppScope.of(context);
+    final language = store.apiLanguageCode;
+    final loggedIn = store.isLoggedIn;
+    // Login refreshes Home before returning. Wait for it to finish so its
+    // summary records cannot overwrite the newly loaded full description.
+    if (store.isAuthenticating || store.isLoadingProperties) return;
+    if (_requestedLanguage == language && _requestedLoggedIn == loggedIn) return;
     _requestedLanguage = language;
+    _requestedLoggedIn = loggedIn;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || AppScope.of(context).apiLanguageCode != language) return;
-      AppScope.of(context).loadPropertyDetail(widget.propertyId);
+      if (!mounted) return;
+      final currentStore = AppScope.of(context);
+      if (currentStore.apiLanguageCode != language ||
+          currentStore.isLoggedIn != loggedIn) return;
+      currentStore.loadPropertyDetail(widget.propertyId);
     });
   }
 
@@ -270,7 +280,9 @@ class _PropertyDetailPageState extends State<PropertyDetailPage> {
                     title: context.tr('Mô tả'),
                     icon: Icons.subject_rounded,
                     child: _ExpandableDescription(
-                      description: property.description,
+                      description: store.isLoggedIn
+                          ? property.description
+                          : _hideGuestDescriptionContact(property.description),
                     ),
                   ),
                   const SizedBox(height: 18),
@@ -305,6 +317,78 @@ class _PropertyDetailPageState extends State<PropertyDetailPage> {
   }
 }
 
+
+// Defence in depth for descriptions held in memory after logout or returned
+// by an older backend. The API remains the primary privacy boundary.
+String _hideGuestDescriptionContact(String description) {
+  final contact = RegExp(
+    r'(?:^|[^A-Za-z0-9])(?:liên\s*hệ|lien\s*he|điện\s*thoại|dien\s*thoai|số\s*(?:điện\s*thoại|đt)|sđt|sdt|hotline|zalo|whatsapp|wechat|contact|phone|telephone|tel|call|email|e-mail)(?=$|[^A-Za-z0-9])'
+    r'|联系|聯繫|联络|聯絡|电话|電話|手机|手機|微信|邮箱|郵箱',
+    caseSensitive: false,
+  );
+  final phone = RegExp(
+    r'(?:\+?84|0)[ \t\u00a0.()\-]*[1235789]'
+    r'(?:[ \t\u00a0.()\-]*[0-9]){5,6}'
+    r'(?:[ \t\u00a0.()\-]*[0-9*]){3}(?![0-9*]|[.,][0-9])',
+  );
+  final email = RegExp(r'[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}',
+      caseSensitive: false);
+  final link = RegExp(r'tel:|mailto:|wa\.me/|zalo\.me/', caseSensitive: false);
+  final boundaries = RegExp(
+    r'\r\n|\r|\n|<br\b[^>]*>|</?(?:p|div|li|ul|ol|h[1-6]|blockquote|section|article|table|tr|td|th)\b[^>]*>',
+    caseSensitive: false,
+  );
+  final lineBreak = RegExp(r'^(?:\r\n|\r|\n|<br\b[^>]*>)$', caseSensitive: false);
+  final parts = <String>[];
+  var offset = 0;
+  for (final match in boundaries.allMatches(description)) {
+    parts.add(description.substring(offset, match.start));
+    parts.add(match.group(0)!);
+    offset = match.end;
+  }
+  parts.add(description.substring(offset));
+  bool containsContact(String line) {
+    final plain = line.replaceAll(RegExp(r'<[^>]+>'), '')
+        .replaceAll(RegExp(r'&nbsp;|&#160;', caseSensitive: false), ' ')
+        .replaceAllMapped(RegExp(r'&#(0*(?:4[89]|5[0-7]));|&#x(0*3[0-9]);', caseSensitive: false),
+            (m) => String.fromCharCode(m.group(1) != null
+                ? int.parse(m.group(1)!) : int.parse(m.group(2)!, radix: 16)));
+    if (contact.hasMatch(plain) || email.hasMatch(plain) || link.hasMatch(line)) {
+      return true;
+    }
+    for (final match in phone.allMatches(plain)) {
+      final start = match.start;
+      if (start > 0 && RegExp(r'[0-9]').hasMatch(plain[start - 1])) continue;
+      if (start > 1 && (plain[start - 1] == '.' || plain[start - 1] == ',') &&
+          RegExp(r'[0-9]').hasMatch(plain[start - 2])) continue;
+      return true;
+    }
+    return false;
+  }
+  var removed = false;
+  for (var i = 0; i < parts.length; i += 2) {
+    if (!containsContact(parts[i])) continue;
+    parts[i] = '';
+    removed = true;
+    if (i + 1 < parts.length && lineBreak.hasMatch(parts[i + 1])) {
+      parts[i + 1] = '';
+    } else if (i > 0 && lineBreak.hasMatch(parts[i - 1])) {
+      parts[i - 1] = '';
+    }
+  }
+  if (!removed) return description;
+  final emptyBlocks = RegExp(
+    r'<(p|div|li|h[1-6])\b[^>]*>(?:\s|&nbsp;|<br\b[^>]*>)*</\1\s*>',
+    caseSensitive: false,
+  );
+  var result = parts.join();
+  String previous;
+  do {
+    previous = result;
+    result = result.replaceAll(emptyBlocks, '');
+  } while (result != previous);
+  return result.trim();
+}
 
 const Color _detailSecondaryTextColor = Color(0xFF667085);
 const Color _detailDividerColor = Color(0xFFEEF2F6);
@@ -2696,23 +2780,109 @@ Future<bool> _ensurePropertyLogin(
   return context.mounted && store.isLoggedIn;
 }
 
+// Giống Web: ưu tiên số tài khoản hợp lệ; nếu thiếu thì lấy số ngay sau
+// nhãn "Liên hệ:" trong mô tả. Không quét số bất kỳ (giá, diện tích, ID).
+String _normalizePropertyContactPhone(String value) {
+  final raw = value.trim();
+  if (!RegExp(r'^\+?[0-9][0-9.()\- \t\u00a0]*$').hasMatch(raw)) {
+    return '';
+  }
+  final digits = raw.replaceAll(RegExp(r'[^0-9]'), '');
+  if (digits.length < 9 || digits.length > 12) return '';
+  return raw.startsWith('+') ? '+$digits' : digits;
+}
+
+String _extractPropertyContactPhone(String description) {
+  // Giữ ranh giới các đoạn HTML để không ghép số ở dòng kế tiếp.
+  var plain = description.replaceAll(
+    RegExp(r'<br\b[^>]*>|</?(?:p|div|li|tr|h[1-6])\b[^>]*>',
+        caseSensitive: false),
+    '\n',
+  ).replaceAll(RegExp(r'<[^>]*>'), ' ');
+  // Giải mã các entity thường gặp trong mô tả HTML, không thêm dependency.
+  const entities = <String, String>{
+    'nbsp': ' ', 'ensp': ' ', 'emsp': ' ', 'thinsp': ' ',
+    'ecirc': 'ê', 'colon': ':', 'plus': '+', 'amp': '&',
+  };
+  plain = plain.replaceAllMapped(
+    RegExp(r'&(?:#([0-9]+)|#x([0-9a-f]+)|([a-z]+));',
+        caseSensitive: false),
+    (match) {
+      final decimal = match.group(1);
+      final hexadecimal = match.group(2);
+      if (decimal != null || hexadecimal != null) {
+        final code = decimal != null
+            ? int.tryParse(decimal)
+            : int.tryParse(hexadecimal!, radix: 16);
+        if (code != null && code > 0 && code <= 0x10ffff &&
+            !(code >= 0xd800 && code <= 0xdfff)) {
+          return String.fromCharCode(code);
+        }
+      } else {
+        return entities[match.group(3)!.toLowerCase()] ?? match.group(0)!;
+      }
+      return match.group(0)!;
+    },
+  ).replaceAll('\u00a0', ' ');
+
+  final contactPattern = RegExp(
+    r'(?:^|[^A-Za-z0-9])(?:liên[ \t]*hệ|lien[ \t]*he|'
+    r'contact(?:[ \t]+(?:phone|number|phone[ \t]+number))?|'
+    r'phone(?:[ \t]+number)?|telephone|'
+    r'联系电话|聯絡電話|聯繫電話|联系|聯繫|联络|聯絡|电话|電話)'
+    r'[ \t]*[:：][ \t]*(\+?[0-9][0-9.()\- \t]{7,23})(?![0-9*]|[.()\- \t]+[0-9*])',
+    caseSensitive: false,
+  );
+  for (final match in contactPattern.allMatches(plain)) {
+    final phone = _normalizePropertyContactPhone(match.group(1) ?? '');
+    if (phone.isNotEmpty) return phone;
+  }
+  return '';
+}
+
+String _resolvePropertyContactPhone(PropertyModel property) {
+  final ownerPhone = _normalizePropertyContactPhone(property.owner.phone);
+  return ownerPhone.isNotEmpty
+      ? ownerPhone
+      : _extractPropertyContactPhone(property.description);
+}
+
 Future<void> _callPropertyOwner(
   BuildContext context,
   PropertyModel property,
 ) async {
-  final loggedIn = await _ensurePropertyLogin(context, property);
-  if (!loggedIn || !context.mounted) return;
-
   final store = AppScope.of(context);
-  final refreshedProperty = store.propertyById(property.id) ?? property;
-  final phone = refreshedProperty.owner.phone.trim();
+  final loggedIn = await AuthGate.ensureLoggedIn(context);
+  if (!loggedIn || !context.mounted || !store.isLoggedIn) return;
+
+  // Không dùng property cũ khi request thất bại hoặc đang tải song song.
+  String phone;
+  try {
+    final refreshed = await store.fetchPropertyDetailForContact(property.id);
+    if (!context.mounted || !store.isLoggedIn || refreshed == null) return;
+    phone = _resolvePropertyContactPhone(refreshed);
+    // Bản dịch EN/ZH có thể bỏ dòng Liên hệ; thử bản VI khi cần.
+    if (phone.isEmpty && store.apiLanguageCode != 'vi-VN') {
+      final vietnamese = await store.fetchPropertyDetailForContact(
+        property.id,
+        language: 'vi-VN',
+      );
+      if (!context.mounted || !store.isLoggedIn || vietnamese == null) return;
+      phone = _resolvePropertyContactPhone(vietnamese);
+    }
+  } catch (_) {
+    if (context.mounted && store.isLoggedIn) {
+      _showDetailMessage(context, context.tr('Không thể tải dữ liệu từ máy chủ.'));
+    }
+    return;
+  }
+  if (!context.mounted || !store.isLoggedIn) return;
   if (phone.isEmpty) {
     _showDetailMessage(context, context.tr('Số điện thoại đang được cập nhật.'));
     return;
   }
 
-  final phoneDigits = phone.replaceAll(RegExp(r'[^0-9+]'), '');
-  final uri = Uri(scheme: 'tel', path: phoneDigits);
+  final uri = Uri(scheme: 'tel', path: phone);
   try {
     final opened = await launchUrl(uri);
     if (!opened && context.mounted) {
